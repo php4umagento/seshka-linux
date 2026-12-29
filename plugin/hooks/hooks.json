@@ -1,0 +1,16 @@
+{
+  "description": "Marks a session as ended so `seshka watch --clean-ended` can act on it right away.",
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/session_end.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

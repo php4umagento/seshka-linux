@@ -10,8 +10,19 @@ Reused under the MIT License:
 - Matryoshka / nest icons in `src/seshka/gui/icons/`
   (from `design/color/open.svg` and `design/color/closed.svg` upstream)
 - Concepts for leftover detection (`CLAUDECODE`, session grouping, idle
-  session handling) reimplemented for Linux; not a line-for-line copy of
+  session handling), reimplemented for Linux; not a line-for-line copy of
   the Swift sources
+- Concepts from upstream's own Linux port (`Sources/Seshka/Linux`, added
+  upstream after this project started): the background `watch`/`seshka
+  service` daemon, the history/cleanup-log audit trail, resumable ended
+  sessions, Codex (`CODEX_THREAD_ID`) session detection, and the `disk`
+  command's worktree/scratch/cache scan — reimplemented in Python against
+  the same behavior, not translated from the Swift source line by line
+- Concepts from the macOS app's GUI features (Mac-specific implementation
+  not reused): the Disk and History tabs, the Claude Code plugin that marks
+  a session ended, keeping the machine awake while a session works (here
+  via `systemd-inhibit` instead of macOS's IOKit), the first-run tour, the
+  background update check, and the shareable "week in numbers" image
 
 Upstream license text:
 

@@ -4,7 +4,7 @@ import os
 from collections import defaultdict
 from pathlib import Path
 
-from . import procfs, session_info
+from . import codex, procfs, session_info
 from .models import Helper, Proc, RunningSession, SessionGroup
 
 MIN_LIVE_AGE = 60
@@ -36,6 +36,9 @@ def scan(uid: int | None = None, *, self_pid: int | None = None) -> list[Proc]:
     def is_claude(pid: int) -> bool:
         return comms.get(pid) == "claude"
 
+    def is_codex(pid: int) -> bool:
+        return comms.get(pid) == "codex" and codex.is_session(commands.get(pid, ""))
+
     def has_claude_ancestor(start: int) -> bool:
         seen: set[int] = set()
         pid = start
@@ -46,19 +49,39 @@ def scan(uid: int | None = None, *, self_pid: int | None = None) -> list[Proc]:
                 return True
         return False
 
+    def has_codex_ancestor(start: int) -> bool:
+        seen: set[int] = set()
+        pid = start
+        while pid > 1 and pid not in seen:
+            seen.add(pid)
+            pid = parents.get(pid, 0)
+            if is_codex(pid):
+                return True
+        return False
+
     marked: list[Proc] = []
     marked_index: dict[int, int] = {}
 
     for pid, cmdline in commands.items():
-        if pid == self_pid or is_claude(pid):
+        if pid == self_pid or is_claude(pid) or is_codex(pid):
             continue
         env = procfs.read_environ(pid)
-        if not env or env.get("CLAUDECODE") != "1":
+        if not env:
             continue
-        session_id = env.get("CLAUDE_CODE_SESSION_ID") or "no-session"
-        raw = env.get("CLAUDE_PID")
-        claude_pid = int(raw) if raw and raw.isdigit() else None
-        alive = (claude_pid is not None and is_claude(claude_pid)) or has_claude_ancestor(pid)
+        if env.get("CLAUDECODE") == "1":
+            harness = "claude"
+            session_id = env.get("CLAUDE_CODE_SESSION_ID") or "no-session"
+            raw = env.get("CLAUDE_PID")
+            claude_pid = int(raw) if raw and raw.isdigit() else None
+            alive = (claude_pid is not None and is_claude(claude_pid)) or has_claude_ancestor(pid)
+        else:
+            thread = codex.thread_id(env)
+            if not thread:
+                continue
+            harness = "codex"
+            session_id = thread
+            claude_pid = None
+            alive = has_codex_ancestor(pid)
         proc = Proc(
             pid=pid,
             ppid=parents.get(pid, 0),
@@ -71,13 +94,14 @@ def scan(uid: int | None = None, *, self_pid: int | None = None) -> list[Proc]:
             memory=rss.get(pid, 0),
             ports=procfs.listening_ports(pid),
             cwd=procfs.read_cwd(pid),
+            harness=harness,
         )
         marked_index[pid] = len(marked)
         marked.append(proc)
 
     # Unmarked descendants of marked processes (Chrome often hides environ).
     for pid, cmdline in commands.items():
-        if pid in marked_index or pid == self_pid or is_claude(pid):
+        if pid in marked_index or pid == self_pid or is_claude(pid) or is_codex(pid):
             continue
         owner: int | None = None
         at = pid
@@ -85,7 +109,7 @@ def scan(uid: int | None = None, *, self_pid: int | None = None) -> list[Proc]:
         while at > 1 and at not in seen:
             seen.add(at)
             up = parents.get(at, 0)
-            if up == self_pid or is_claude(up):
+            if up == self_pid or is_claude(up) or is_codex(up):
                 break
             if up in marked_index:
                 owner = marked_index[up]
@@ -107,6 +131,7 @@ def scan(uid: int | None = None, *, self_pid: int | None = None) -> list[Proc]:
                 memory=rss.get(pid, 0),
                 ports=procfs.listening_ports(pid),
                 cwd=procfs.read_cwd(pid),
+                harness=parent.harness,
             )
         )
 
@@ -191,15 +216,67 @@ def sessions(procs: list[Proc], uid: int | None = None) -> list[RunningSession]:
         uid = os.getuid()
 
     claude: list[tuple[int, int, int]] = []
+    codex_sessions: list[tuple[int, int, int]] = []
     for pid in procfs.iter_user_pids(uid):
-        if procfs.read_comm(pid) != "claude":
-            continue
+        comm = procfs.read_comm(pid)
         ppid, _ = procfs.read_ppid_and_rss(pid)
-        if procfs.read_comm(ppid) == "claude":
-            continue
-        claude.append((pid, ppid, procfs.read_age_seconds(pid)))
+        if comm == "claude":
+            if procfs.read_comm(ppid) == "claude":
+                continue
+            claude.append((pid, ppid, procfs.read_age_seconds(pid)))
+        elif comm == "codex":
+            if procfs.read_comm(ppid) == "codex" or not codex.is_session(procfs.read_cmdline(pid)):
+                continue
+            codex_sessions.append((pid, ppid, procfs.read_age_seconds(pid)))
 
     result: list[RunningSession] = []
+    for pid, ppid, age in codex_sessions:
+        env = procfs.read_environ(pid)
+        thread = codex.thread_id(env)
+        cwd = procfs.read_cwd(pid)
+        if thread:
+            project, title = codex.info(thread)
+            if project == "unknown project" and cwd:
+                project = Path(cwd).name
+            status, since = codex.status_of(thread)
+            since_ms = since * 1000 if since is not None else None
+        else:
+            project = Path(cwd).name if cwd else "Codex"
+            title = None
+            status = "unknown"
+            since_ms = None
+        _, mem = procfs.read_ppid_and_rss(pid)
+        process = Proc(
+            pid=pid,
+            ppid=ppid,
+            session_id=thread or "no-session",
+            claude_pid=None,
+            session_alive=True,
+            command=procfs.read_cmdline(pid) or "codex",
+            path=procfs.read_exe(pid),
+            age_s=age,
+            memory=mem,
+            cwd=cwd or "",
+            harness="codex",
+        )
+        bg = [
+            p
+            for p in procs
+            if p.session_alive and p.age_s >= MIN_LIVE_AGE and p.harness == "codex" and p.session_id == thread
+        ]
+        result.append(
+            RunningSession(
+                process=process,
+                session_id=thread,
+                project=project,
+                title=title,
+                status=status,
+                status_since_ms=since_ms,
+                procs=bg,
+                harness="codex",
+            )
+        )
+
     for pid, ppid, age in claude:
         record = session_info.read_session_record(pid)
         session_id = record.get("sessionId")
@@ -254,7 +331,10 @@ def sessions(procs: list[Proc], uid: int | None = None) -> list[RunningSession]:
         bg = [
             p
             for p in procs
-            if p.session_alive and p.age_s >= MIN_LIVE_AGE and p.session_id == session_id
+            if p.session_alive
+            and p.age_s >= MIN_LIVE_AGE
+            and p.harness == "claude"
+            and p.session_id == session_id
         ]
         result.append(
             RunningSession(
@@ -265,6 +345,7 @@ def sessions(procs: list[Proc], uid: int | None = None) -> list[RunningSession]:
                 status=status,
                 status_since_ms=since_ms,
                 procs=bg,
+                harness="claude",
             )
         )
     return result

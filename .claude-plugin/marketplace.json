@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "seshka-linux",
+  "version": "1.0.0",
+  "description": "seshka's own plugin: tells it when a Claude Code session ends.",
+  "owner": {
+    "name": "PHP4U",
+    "url": "https://github.com/php4umagento/seshka-linux"
+  },
+  "plugins": [
+    {
+      "name": "seshka",
+      "description": "Marks sessions as ended for `seshka watch --clean-ended`.",
+      "source": "./plugin",
+      "category": "productivity"
+    }
+  ]
+}

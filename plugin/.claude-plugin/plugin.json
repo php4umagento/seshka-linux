@@ -1,0 +1,9 @@
+{
+  "name": "seshka",
+  "description": "Tells seshka when a Claude Code session ends, so `seshka watch --clean-ended` can kill what it left running right away instead of waiting for the leftover age limit.",
+  "version": "0.1.0",
+  "author": {
+    "name": "PHP4U",
+    "url": "https://github.com/php4umagento/seshka-linux"
+  }
+}

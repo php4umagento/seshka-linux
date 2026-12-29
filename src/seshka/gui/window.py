@@ -9,10 +9,11 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk, Pango
 
-from seshka import __version__
+from seshka import __version__, disk, updater
+from seshka.cleanup_log import load_entries
 from seshka.format import format_bytes, format_limit, human_age
 from seshka.gui.icons import pixbuf
-from seshka.models import Proc, RunningSession, SessionGroup
+from seshka.models import HARNESS_NAMES, Proc, RunningSession, SessionGroup
 from seshka.store import Store
 
 CSS_PATH = Path(__file__).with_name("style.css")
@@ -30,6 +31,9 @@ class MainWindow(Gtk.Window):
         self._confirm_kill_all = False
         self._building = False
         self._expanded: set[int] = set()
+        self._disk_items: list[disk.DiskItem] = []
+        self._disk_context: disk.Context | None = None
+        self._latest_version: str | None = None
 
         settings = Gtk.Settings.get_default()
         if settings is not None:
@@ -51,11 +55,15 @@ class MainWindow(Gtk.Window):
 
         self.leftover_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.sessions_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.disk_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.history_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.settings_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.about_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
 
         self.stack.add_named(self._scroll(self.leftover_box), "leftover")
         self.stack.add_named(self._scroll(self.sessions_box), "sessions")
+        self.stack.add_named(self._scroll(self.disk_box), "disk")
+        self.stack.add_named(self._scroll(self.history_box), "history")
         self.stack.add_named(self._scroll(self.settings_box), "settings")
         self.stack.add_named(self._scroll(self.about_box), "about")
 
@@ -64,7 +72,12 @@ class MainWindow(Gtk.Window):
         self._build_settings()
         self._build_about()
         self.rebuild()
+        self._rebuild_disk()
+        self._rebuild_history()
         self.connect("delete-event", self._on_close)
+        GLib.timeout_add(500, self._check_for_update)
+        if not self.store.settings.tour_shown:
+            GLib.timeout_add(300, self._show_tour)
 
     def _load_css(self) -> None:
         provider = Gtk.CssProvider()
@@ -128,6 +141,8 @@ class MainWindow(Gtk.Window):
         for key, label in (
             ("leftover", "Leftover"),
             ("sessions", "Sessions"),
+            ("disk", "Disk"),
+            ("history", "History"),
             ("settings", "Settings"),
             ("about", "About"),
         ):
@@ -219,6 +234,29 @@ class MainWindow(Gtk.Window):
         hint.get_style_context().add_class("card-subtitle")
         idle_card.pack_start(hint, False, False, 0)
         self.settings_box.pack_start(idle_card, False, False, 0)
+
+        self._section_label(self.settings_box, "POWER")
+        power_card = self._settings_card()
+        self.keep_awake = Gtk.CheckButton(label="Keep the machine awake while a session is working")
+        self.keep_awake.set_active(self.store.settings.keeps_awake)
+        self.keep_awake.connect("toggled", self._on_keep_awake)
+        power_card.pack_start(self.keep_awake, False, False, 0)
+        power_hint = Gtk.Label(
+            label="Off by default. Uses systemd-inhibit; lets the machine sleep once nothing is busy.",
+            xalign=0,
+        )
+        power_hint.set_line_wrap(True)
+        power_hint.get_style_context().add_class("card-subtitle")
+        power_card.pack_start(power_hint, False, False, 0)
+        self.settings_box.pack_start(power_card, False, False, 0)
+
+        self._section_label(self.settings_box, "UPDATES")
+        update_card = self._settings_card()
+        self.update_check_toggle = Gtk.CheckButton(label="Check for new releases")
+        self.update_check_toggle.set_active(self.store.settings.update_check)
+        self.update_check_toggle.connect("toggled", self._on_update_check_toggle)
+        update_card.pack_start(self.update_check_toggle, False, False, 0)
+        self.settings_box.pack_start(update_card, False, False, 0)
 
         self._section_label(self.settings_box, "PROTECTED")
         prot_card = self._settings_card()
@@ -437,6 +475,281 @@ class MainWindow(Gtk.Window):
             self.protected_list.pack_start(row, False, False, 0)
         self.protected_list.show_all()
 
+    # --- disk tab -----------------------------------------------------------
+
+    def _rebuild_disk(self) -> None:
+        self._clear(self.disk_box)
+
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        toolbar.set_margin_start(12)
+        toolbar.set_margin_end(12)
+        toolbar.set_margin_top(4)
+        toolbar.set_margin_bottom(8)
+        toolbar.pack_start(
+            Gtk.Label(label="Worktrees, scratch files and caches", xalign=0), True, True, 0
+        )
+        toolbar.pack_end(
+            self._pill("Rescan", "pill-muted", lambda *_: self._rebuild_disk()), False, False, 0
+        )
+        self.disk_box.pack_start(toolbar, False, False, 0)
+
+        ctx = disk.context()
+        self._disk_context = ctx
+        items = disk.worktrees(ctx) + disk.scratch(ctx) + disk.caches_found()
+        disk.measure(items)
+        self._disk_items = items
+
+        if not items:
+            self.disk_box.pack_start(
+                self._empty_block("Nothing to offer back", "No worktrees, scratch files or caches found."),
+                True,
+                True,
+                40,
+            )
+        else:
+            for item in sorted(items, key=lambda i: i.bytes or 0, reverse=True):
+                self.disk_box.pack_start(self._disk_card(item), False, False, 0)
+        self.disk_box.show_all()
+
+    def _disk_card(self, item: disk.DiskItem) -> Gtk.Box:
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        card.get_style_context().add_class("session-card")
+
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        head.set_margin_start(10)
+        head.set_margin_end(10)
+        head.set_margin_top(8)
+        head.set_margin_bottom(8)
+
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        title = Gtk.Label(label=item.title, xalign=0)
+        title.get_style_context().add_class("card-title")
+        title.set_ellipsize(Pango.EllipsizeMode.END)
+        parts = [item.kind, item.detail, format_bytes(item.bytes or 0)]
+        sub = Gtk.Label(label=" · ".join(p for p in parts if p), xalign=0)
+        sub.get_style_context().add_class("card-subtitle")
+        sub.set_ellipsize(Pango.EllipsizeMode.END)
+        titles.pack_start(title, False, False, 0)
+        titles.pack_start(sub, False, False, 0)
+        head.pack_start(titles, True, True, 0)
+
+        if item.state == "removable":
+            btn = self._pill("Remove", "pill-red", lambda *_, i=item: self._remove_disk_item(i))
+            head.pack_end(btn, False, False, 0)
+        else:
+            tag = Gtk.Label(label=item.state)
+            tag.get_style_context().add_class("card-subtitle")
+            head.pack_end(tag, False, False, 0)
+        card.pack_start(head, False, False, 0)
+        if item.note:
+            note = Gtk.Label(label=item.note, xalign=0)
+            note.set_line_wrap(True)
+            note.get_style_context().add_class("card-subtitle")
+            note.set_margin_start(10)
+            note.set_margin_end(10)
+            note.set_margin_bottom(8)
+            card.pack_start(note, False, False, 0)
+        return card
+
+    def _remove_disk_item(self, item: "disk.DiskItem") -> None:
+        ctx = self._disk_context or disk.context()
+        error = disk.remove(item, ctx)
+        if error is None:
+            from .. import history
+
+            hist = history.load_history()
+            hist.add(history.Tally(disk=item.bytes or 0))
+            hist.save()
+        self._rebuild_disk()
+
+    # --- history tab ----------------------------------------------------------
+
+    def _rebuild_history(self) -> None:
+        self._clear(self.history_box)
+
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        toolbar.set_margin_start(12)
+        toolbar.set_margin_end(12)
+        toolbar.set_margin_top(4)
+        toolbar.set_margin_bottom(8)
+        toolbar.pack_start(Gtk.Label(label="Last 14 days", xalign=0), True, True, 0)
+        toolbar.pack_end(
+            self._pill("Share this week", "pill-muted", self._on_share_week), False, False, 0
+        )
+        self.history_box.pack_start(toolbar, False, False, 0)
+
+        entries = load_entries()
+        if not entries:
+            self.history_box.pack_start(
+                self._empty_block("Nothing cleaned up yet", "What seshka kills, and why, will show up here."),
+                True,
+                True,
+                40,
+            )
+        else:
+            for entry in entries[:100]:
+                self.history_box.pack_start(self._history_card(entry), False, False, 0)
+        self.history_box.show_all()
+
+    def _history_card(self, entry) -> Gtk.Box:
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        card.get_style_context().add_class("session-card")
+
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        head.set_margin_start(10)
+        head.set_margin_end(10)
+        head.set_margin_top(8)
+        head.set_margin_bottom(8)
+
+        tag = Gtk.Label(label="AUTO" if entry.automatic else "YOU")
+        tag.get_style_context().add_class("port-chip" if entry.automatic else "card-subtitle")
+        head.pack_start(tag, False, False, 0)
+
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        title = Gtk.Label(label=entry.why, xalign=0)
+        title.get_style_context().add_class("card-title")
+        title.set_ellipsize(Pango.EllipsizeMode.END)
+        parts = []
+        if entry.processes:
+            parts.append(f"{entry.processes} process{'es' if entry.processes != 1 else ''}")
+        if entry.sessions:
+            parts.append(f"{entry.sessions} session{'s' if entry.sessions != 1 else ''}")
+        if entry.memory:
+            parts.append(format_bytes(entry.memory))
+        sub = Gtk.Label(label="  ·  ".join(parts), xalign=0)
+        sub.get_style_context().add_class("card-subtitle")
+        titles.pack_start(title, False, False, 0)
+        titles.pack_start(sub, False, False, 0)
+        head.pack_start(titles, True, True, 0)
+
+        when = Gtk.Label(label=entry.date.astimezone().strftime("%b %d %H:%M"))
+        when.get_style_context().add_class("card-subtitle")
+        head.pack_end(when, False, False, 0)
+        card.pack_start(head, False, False, 0)
+        card.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
+
+        for proc_item in entry.items[:6]:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row.set_margin_start(10)
+            row.set_margin_end(10)
+            row.set_margin_top(4)
+            row.set_margin_bottom(4)
+            name = Gtk.Label(label=proc_item.name, xalign=0)
+            name.get_style_context().add_class("cmd")
+            name.set_ellipsize(Pango.EllipsizeMode.END)
+            row.pack_start(name, True, True, 0)
+            row.pack_end(Gtk.Label(label=format_bytes(proc_item.memory)), False, False, 0)
+            card.pack_start(row, False, False, 0)
+        return card
+
+    # --- update check / first-run tour -----------------------------------------
+
+    def _check_for_update(self) -> bool:
+        if not self.store.settings.update_check:
+            return False
+
+        def work():
+            latest = updater.check()
+            GLib.idle_add(self._on_update_result, latest)
+
+        import threading
+
+        threading.Thread(target=work, daemon=True).start()
+        return False
+
+    def _on_update_result(self, latest: str | None) -> bool:
+        if latest and latest != self.store.settings.dismissed_version:
+            self._latest_version = latest
+            self.summary.set_text(f"Update available: {latest}")
+            self._rebuild_footer()
+        return False
+
+    def _show_tour(self) -> bool:
+        pages = [
+            ("Welcome to seshka", "It finds processes a closed Claude Code or Codex session left running, and lets you kill them."),
+            ("Sessions", "The Sessions tab shows what is still open, and can end an idle one for you."),
+            ("Disk & History", "The Disk tab finds worktrees, scratch files and stale caches. History shows what was cleaned up, and why."),
+            ("Headless, too", "Run `seshka watch` or install it as a service to clean up without this window open."),
+        ]
+        dialog = Gtk.Dialog(title="", transient_for=self, modal=True)
+        dialog.set_default_size(360, 220)
+        box = dialog.get_content_area()
+        box.set_spacing(10)
+        box.set_margin_top(20)
+        box.set_margin_bottom(10)
+        box.set_margin_start(20)
+        box.set_margin_end(20)
+
+        title_label = Gtk.Label(xalign=0)
+        title_label.get_style_context().add_class("clean-title")
+        body_label = Gtk.Label(xalign=0)
+        body_label.set_line_wrap(True)
+        body_label.get_style_context().add_class("clean-detail")
+        box.pack_start(title_label, False, False, 0)
+        box.pack_start(body_label, False, False, 0)
+
+        state = {"i": 0}
+
+        def show_page():
+            title, body = pages[state["i"]]
+            title_label.set_text(title)
+            body_label.set_text(body)
+            next_btn.set_label("Done" if state["i"] == len(pages) - 1 else "Next")
+
+        def on_next(*_args):
+            if state["i"] == len(pages) - 1:
+                dialog.response(Gtk.ResponseType.CLOSE)
+                return
+            state["i"] += 1
+            show_page()
+
+        next_btn = Gtk.Button(label="Next")
+        next_btn.connect("clicked", on_next)
+        dialog.add_action_widget(next_btn, Gtk.ResponseType.NONE)
+        show_page()
+        dialog.connect("response", lambda *_: dialog.destroy())
+        dialog.connect("response", self._finish_tour)
+        dialog.show_all()
+        return False
+
+    def _finish_tour(self, *_args) -> None:
+        self.store.settings.tour_shown = True
+        self.store.save_settings()
+
+    def _on_share_week(self, *_args) -> None:
+        import datetime
+
+        from .. import history
+
+        hist = history.load_history()
+        week = hist.week()
+        out_dir = Path.home() / "Pictures" if (Path.home() / "Pictures").is_dir() else Path.home()
+        path = out_dir / f"seshka-week-{datetime.date.today().isoformat()}.png"
+        try:
+            from . import share_card
+
+            share_card.render(week, hist.period(), path)
+        except Exception as exc:
+            dialog = Gtk.MessageDialog(
+                transient_for=self,
+                modal=True,
+                message_type=Gtk.MessageType.ERROR,
+                buttons=Gtk.ButtonsType.OK,
+                text=f"Could not save the image: {exc}",
+            )
+            dialog.run()
+            dialog.destroy()
+            return
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            message_type=Gtk.MessageType.INFO,
+            buttons=Gtk.ButtonsType.OK,
+            text=f"Saved to {path}",
+        )
+        dialog.run()
+        dialog.destroy()
+
     def _clean_view(self) -> Gtk.Box:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_valign(Gtk.Align.CENTER)
@@ -511,9 +824,11 @@ class MainWindow(Gtk.Window):
         title = Gtk.Label(label=group.title or group.project, xalign=0)
         title.get_style_context().add_class("card-title")
         title.set_ellipsize(Pango.EllipsizeMode.END)
-        parts = []
+        parts = [HARNESS_NAMES.get(group.harness, group.harness)]
         if group.title:
             parts.append(group.project)
+        if group.worktree:
+            parts.append(f"worktree {group.worktree}")
         parts.append(group.short_id)
         parts.append(f"{len(group.procs)} process{'es' if len(group.procs) != 1 else ''}")
         parts.append(format_bytes(group.memory))
@@ -562,7 +877,8 @@ class MainWindow(Gtk.Window):
         title.set_ellipsize(Pango.EllipsizeMode.END)
         sub = Gtk.Label(
             label=(
-                f"{state} · open {human_age(session.process.age_s)} · "
+                f"{HARNESS_NAMES.get(session.harness, session.harness)} · {state} · "
+                f"open {human_age(session.process.age_s)} · "
                 f"{format_bytes(session.memory)} · {len(session.procs)} bg"
             ),
             xalign=0,
@@ -717,6 +1033,10 @@ class MainWindow(Gtk.Window):
         self._confirm_kill_all = False
         self._sync_tabs()
         self._rebuild_footer()
+        if key == "disk":
+            self._rebuild_disk()
+        elif key == "history":
+            self._rebuild_history()
 
     def _toggle_expand(self, _widget, event, pid: int):
         if getattr(event, "button", 1) != 1:
@@ -756,6 +1076,16 @@ class MainWindow(Gtk.Window):
         self.store.save_settings()
         if button.get_active():
             self.store.refresh()
+
+    def _on_keep_awake(self, button: Gtk.CheckButton) -> None:
+        self.store.settings.keeps_awake = button.get_active()
+        self.store.save_settings()
+        if button.get_active():
+            self.store.refresh()
+
+    def _on_update_check_toggle(self, button: Gtk.CheckButton) -> None:
+        self.store.settings.update_check = button.get_active()
+        self.store.save_settings()
 
     def _on_add_protected(self, *_args) -> None:
         pattern = self.protected_entry.get_text().strip()

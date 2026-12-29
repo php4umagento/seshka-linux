@@ -4,7 +4,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from . import config, killer, scanner
+from . import act, config, killer, scanner
+from .keepawake import Inhibitor
 from .models import Proc, RunningSession, SessionGroup
 
 
@@ -37,6 +38,7 @@ class Store:
         self._lock = threading.RLock()
         self._rescan_when_done = False
         self._listeners: list = []
+        self._inhibitor = Inhibitor()
 
     def subscribe(self, callback) -> None:
         self._listeners.append(callback)
@@ -70,8 +72,7 @@ class Store:
         return out
 
     def is_protected(self, proc: Proc) -> bool:
-        command = proc.command.lower()
-        return any(p and p.lower() in command for p in self.settings.protected_patterns)
+        return config.is_protected(proc.command, self.settings)
 
     def killable_orphans(self) -> list[Proc]:
         return [p for g in self.orphans for p in g.procs if not self.is_protected(p)]
@@ -140,6 +141,10 @@ class Store:
                             auto = True
                     again = self._rescan_when_done
                     self._rescan_when_done = False
+                if self.settings.keeps_awake:
+                    self._inhibitor.update(any(s.status == "busy" for s in running))
+                else:
+                    self._inhibitor.stop()
                 self._notify()
                 if auto:
                     self.kill_idle_sessions()
@@ -174,7 +179,14 @@ class Store:
         self.last_scan = time.time()
         self._notify()
 
-    def kill(self, procs: list[Proc]) -> None:
+    def kill(
+        self,
+        procs: list[Proc],
+        *,
+        reason: str = "click",
+        place: str = "",
+        session_pid: int | None = None,
+    ) -> None:
         targets = [p for p in procs if p.pid not in self.killing]
         if not targets:
             return
@@ -182,8 +194,7 @@ class Store:
         self._notify()
 
         def work() -> None:
-            killer.terminate(targets)
-            gone = [p for p in targets if not killer.is_running(p.pid)]
+            gone = act.kill(targets, reason=reason, place=place, session_pid=session_pid)
             bytes_freed = sum(p.memory for p in gone)
             with self._lock:
                 self.killing.difference_update(p.pid for p in targets)
@@ -225,20 +236,35 @@ class Store:
         return len(gone), len(forced)
 
     def kill_session(self, group: SessionGroup) -> None:
-        self.kill([p for p in group.procs if not self.is_protected(p)])
+        place = group.title or group.project
+        self.kill([p for p in group.procs if not self.is_protected(p)], reason="session", place=place)
 
     def kill_all_orphans(self) -> None:
-        self.kill(self.killable_orphans())
+        self.kill(self.killable_orphans(), reason="all", place="")
 
     def kill_running(self, session: RunningSession) -> None:
-        self.kill([session.process] + [p for p in session.procs if not self.is_protected(p)])
+        targets = [session.process] + [p for p in session.procs if not self.is_protected(p)]
+        self.kill(targets, reason="ended", place=session.name, session_pid=session.process.pid)
+        from .resumable import Resumable, load as load_resumable, save as save_resumable
+
+        back = Resumable.from_session(session)
+        if back is not None:
+            save_resumable([back] + load_resumable())
 
     def kill_idle_sessions(self) -> None:
+        from .resumable import Resumable, load as load_resumable, save as save_resumable
+
         procs: list[Proc] = []
+        backs: list[Resumable] = []
         for s in self.idle_sessions_list():
             procs.append(s.process)
             procs.extend(p for p in s.procs if not self.is_protected(p))
-        self.kill(procs)
+            back = Resumable.from_session(s)
+            if back is not None:
+                backs.append(back)
+        if backs:
+            save_resumable(backs + load_resumable())
+        self.kill(procs, reason="idle", place="idle sessions")
 
 
 def _removing(pids: set[int], groups: list[SessionGroup]) -> list[SessionGroup]:
