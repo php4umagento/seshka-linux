@@ -703,12 +703,20 @@ class MainWindow(Gtk.Window):
             state["i"] += 1
             show_page()
 
+        # A plain button in the action area, not an action *widget*: add_action_widget()
+        # would wire it to emit the dialog's "response" signal on every click, closing the
+        # dialog on the first "Next" instead of advancing pages.
         next_btn = Gtk.Button(label="Next")
         next_btn.connect("clicked", on_next)
-        dialog.add_action_widget(next_btn, Gtk.ResponseType.NONE)
+        dialog.get_action_area().pack_start(next_btn, False, False, 0)
         show_page()
-        dialog.connect("response", lambda *_: dialog.destroy())
-        dialog.connect("response", self._finish_tour)
+        def on_response(*_args):
+            # Destroying the dialog mid-emission can stop GTK from calling handlers
+            # connected after this one, so finish the tour (persist tour_shown) first.
+            self._finish_tour()
+            dialog.destroy()
+
+        dialog.connect("response", on_response)
         dialog.show_all()
         return False
 
