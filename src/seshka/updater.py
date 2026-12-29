@@ -42,13 +42,14 @@ def is_newer(latest: str, current: str = __version__) -> bool:
     return _parse_version(latest) > _parse_version(current)
 
 
-def check(force: bool = False, timeout: float = 3.0) -> str | None:
+def check(force: bool = False, timeout: float = 3.0, current: str = __version__) -> str | None:
     """The latest released version, if it is newer than this one. Cached for about a day;
     never raises — offline or rate-limited just means no answer this time."""
     cached = _cached()
     now = time.time()
     if not force and now - cached.get("checked_at", 0) < CHECK_EVERY:
-        return cached.get("latest") if cached.get("latest") else None
+        latest = cached.get("latest")
+        return latest if latest and is_newer(latest, current) else None
 
     latest: str | None = None
     try:
@@ -62,4 +63,4 @@ def check(force: bool = False, timeout: float = 3.0) -> str | None:
         latest = cached.get("latest")
 
     _save({"checked_at": now, "latest": latest})
-    return latest if latest and is_newer(latest) else None
+    return latest if latest and is_newer(latest, current) else None

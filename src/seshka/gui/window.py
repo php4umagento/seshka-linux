@@ -24,7 +24,7 @@ class MainWindow(Gtk.Window):
         super().__init__(title="seshka")
         self.store = store
         self.on_quit = on_quit
-        self.set_default_size(500, 640)
+        self.set_default_size(620, 640)
         self.set_resizable(True)
         self.get_style_context().add_class("seshka-window")
         self._tab = "leftover"

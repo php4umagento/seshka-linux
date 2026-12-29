@@ -9,8 +9,12 @@ Maintained by [PHP4U](https://github.com/php4umagento).
 Inspired by the macOS app [seshka](https://github.com/jigjoy-ai/seshka) by [JigJoy](https://jigjoy.ai).
 
 <p align="center">
-  <img src="docs/linux-gui-leftover.png" alt="seshka-linux leftover tab" width="420" />
-  <img src="docs/linux-gui-clean.png" alt="seshka-linux clean state" width="420" />
+  <img src="docs/linux-gui-leftover.png" alt="seshka-linux leftover tab" width="340" />
+  <img src="docs/linux-gui-clean.png" alt="seshka-linux clean state" width="340" />
+  <img src="docs/linux-gui-sessions.png" alt="seshka-linux sessions tab" width="340" />
+  <img src="docs/linux-gui-disk.png" alt="seshka-linux disk tab" width="340" />
+  <img src="docs/linux-gui-history.png" alt="seshka-linux history tab" width="340" />
+  <img src="docs/linux-gui-settings.png" alt="seshka-linux settings tab" width="340" />
 </p>
 
 ## Features
