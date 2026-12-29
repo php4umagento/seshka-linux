@@ -289,7 +289,7 @@ class MainWindow(Gtk.Window):
         title.get_style_context().add_class("clean-title")
         detail = Gtk.Label(
             label=(
-                "Kill what Claude Code left behind.\n"
+                "Kill what Claude Code and Codex left behind.\n"
                 "Maintained by PHP4U.\n"
                 "Inspired by seshka for macOS by JigJoy.\n\n"
                 "MIT License · See THIRD_PARTY.md for upstream icons.\n"

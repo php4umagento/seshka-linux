@@ -61,9 +61,10 @@ Maintainer: PHP4U <https://github.com/php4umagento>
 Depends: python3 (>= 3.10), python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdk-3.0, gir1.2-ayatanaappindicator3-0.1 | gir1.2-appindicator3-0.1
 Recommends: gir1.2-ayatanaappindicator3-0.1
 Homepage: https://github.com/php4umagento/seshka-linux
-Description: Kill leftover processes from Claude Code sessions
- seshka-linux finds processes stamped by Claude Code (CLAUDECODE=1)
- after a session closes, and lets you kill them from a tray GUI or CLI.
+Description: Kill leftover processes from Claude Code and Codex sessions
+ seshka-linux finds processes stamped by Claude Code (CLAUDECODE=1) or a
+ Codex thread (CODEX_THREAD_ID) after a session closes, and lets you kill
+ them from a tray GUI or CLI.
 EOF
 
 mkdir -p "$DIST"

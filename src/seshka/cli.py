@@ -14,7 +14,7 @@ from .store import Store
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="seshka",
-        description="Kill what Claude Code left behind (Linux).",
+        description="Kill what Claude Code and Codex left behind (Linux).",
     )
     parser.add_argument("--version", action="version", version=f"seshka-linux {__version__}")
     sub = parser.add_subparsers(dest="command")

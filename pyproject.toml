@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "seshka-linux"
 version = "0.2.0"
-description = "Kill what Claude Code left behind — Ubuntu/Linux system tray + CLI"
+description = "Kill what Claude Code and Codex left behind — Ubuntu/Linux system tray + CLI"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY.md"]

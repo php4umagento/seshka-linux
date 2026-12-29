@@ -1,8 +1,8 @@
 # seshka-linux
 
-**Kill what Claude Code left behind.**
+**Kill what Claude Code and Codex left behind.**
 
-Claude Code sessions end. The dev servers, watchers, and browsers they started often don’t.
+Claude Code and Codex sessions end. The dev servers, watchers, and browsers they started often don’t.
 seshka-linux finds those processes on Ubuntu/Linux and lets you kill them — from a system tray app or the CLI.
 
 Maintained by [PHP4U](https://github.com/php4umagento).  
